@@ -49,15 +49,6 @@
         },
 
     }" x-init="
-        $el.style.height = '650px';
-        $watch('fullScreenModeEnabled', value => {
-            if (value) {
-                $el.style.height = '100vh';
-            } else {
-                $el.style.height = '650px';
-            }
-        });
-
         if(typeof _amdLoaderGlobal == 'undefined'){
             monacoEditorAddLoaderScriptToHead();
         }
@@ -73,9 +64,18 @@
                 require(['vs/editor/editor.main'], () => {
 
                     monaco.editor.defineTheme('custom', {{ $editorTheme() }});
+
+                    // Follow the panel's dark mode, which Filament applies as the dark class on the html element.
+                    // setTheme applies to every editor, so one observer serves the whole document across SPA visits.
+                    const editorThemeName = () => document.documentElement.classList.contains('dark') ? 'custom' : 'iPlastic';
+                    if (!window.monacoThemeObserver) {
+                        window.monacoThemeObserver = new MutationObserver(() => monaco.editor.setTheme(editorThemeName()));
+                        window.monacoThemeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+                    }
+
                     document.getElementById(monacoId).editor = monaco.editor.create($refs.monacoEditorElement, {
                         value: monacoContent,
-                        theme: localStorage.getItem('theme') === 'light' ? 'iPlastic' : 'custom',
+                        theme: editorThemeName(),
                         fontSize: monacoFontSize,
                         lineNumbersMinChars: lineNumbersMinChars,
                         automaticLayout: automaticLayout,
@@ -90,7 +90,6 @@
                         wrappingIndent: 'same',
                         readOnly: {{ $isDisabled() ? 'true' : 'false' }},
                     });
-                    $el.style.zIndex = '1';
                     monacoEditor(document.getElementById(monacoId).editor);
                 });
 
@@ -98,6 +97,8 @@
                 monacoLoader = false;
             }
         }, 5); " :id="monacoId"
+         {{-- Bound with Alpine so a Livewire re-render (e.g. after saving) does not drop the height --}}
+         :style="{ height: fullScreenModeEnabled ? '100vh' : '650px', zIndex: 1 }"
          class="fme-wrapper"
          :class="{ 'fme-full-screen': fullScreenModeEnabled }" x-cloak>
         {{--        <div class="fme-control-section">--}}

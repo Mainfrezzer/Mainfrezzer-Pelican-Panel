@@ -10,6 +10,7 @@ use App\Events\User\Deleting;
 use App\Exceptions\DisplayException;
 use App\Extensions\Avatar\AvatarService;
 use App\Models\Traits\HasAccessTokens;
+use App\Services\Helpers\LanguageService;
 use App\Traits\HasValidation;
 use BackedEnum;
 use DateTimeZone;
@@ -58,6 +59,7 @@ use Spatie\Permission\Traits\HasRoles;
  * @property string $email
  * @property string $password
  * @property string|null $remember_token
+ * @property bool $legacy_remember
  * @property string $language
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
@@ -83,6 +85,7 @@ use Spatie\Permission\Traits\HasRoles;
  * @property-read \Illuminate\Database\Eloquent\Collection<int, Server> $servers
  * @property-read int|null $servers_count
  * @property-read \Illuminate\Database\Eloquent\Collection<int, UserSSHKey> $sshKeys
+ * @property-read \Illuminate\Database\Eloquent\Collection<int, UserSession> $sessions
  * @property-read int|null $ssh_keys_count
  * @property-read \Illuminate\Database\Eloquent\Collection<int, Server> $subServers
  * @property-read int|null $sub_servers_count
@@ -162,7 +165,7 @@ class User extends Model implements AuthenticatableContract, AuthorizableContrac
     /**
      * The attributes excluded from the model's JSON form.
      */
-    protected $hidden = ['password', 'remember_token', 'mfa_app_secret', 'mfa_app_recovery_codes', 'oauth'];
+    protected $hidden = ['password', 'remember_token', 'legacy_remember', 'mfa_app_secret', 'mfa_app_recovery_codes', 'oauth'];
 
     /** @var array<string, int[]|null> */
     protected array $restrictedNodeIdsCache = [];
@@ -212,6 +215,7 @@ class User extends Model implements AuthenticatableContract, AuthorizableContrac
     {
         return [
             'is_managed_externally' => 'boolean',
+            'legacy_remember' => 'boolean',
             'mfa_app_secret' => 'encrypted',
             'mfa_app_recovery_codes' => 'encrypted:array',
             'mfa_email_enabled' => 'boolean',
@@ -257,6 +261,17 @@ class User extends Model implements AuthenticatableContract, AuthorizableContrac
         return $rules;
     }
 
+    /**
+     * A saved language can stop being available, e.g. when its plugin is removed,
+     * so fall back to the default locale when reading it.
+     */
+    public function language(): Attribute
+    {
+        return Attribute::make(
+            get: fn (?string $value) => $value && App::call(fn (LanguageService $service) => $service->isLanguageAvailable($value)) ? $value : config('app.locale', 'en'),
+        );
+    }
+
     public function username(): Attribute
     {
         return Attribute::make(
@@ -292,6 +307,16 @@ class User extends Model implements AuthenticatableContract, AuthorizableContrac
     public function sshKeys(): HasMany
     {
         return $this->hasMany(UserSSHKey::class);
+    }
+
+    /**
+     * Devices this user is signed in on.
+     *
+     * @return HasMany<UserSession, $this>
+     */
+    public function sessions(): HasMany
+    {
+        return $this->hasMany(UserSession::class);
     }
 
     /**
@@ -352,6 +377,7 @@ class User extends Model implements AuthenticatableContract, AuthorizableContrac
 
     /**
      * Node ids the user's roles are limited to, or null when no role restricts nodes.
+     * Empty when the nodes of a limited role were all deleted.
      * Cached per role set, since policies call this once per row.
      *
      * @return int[]|null
@@ -363,10 +389,19 @@ class User extends Model implements AuthenticatableContract, AuthorizableContrac
 
         if (!array_key_exists($key, $this->restrictedNodeIdsCache)) {
             $nodeIds = NodeRole::whereIn('role_id', $roleIds)->distinct()->pluck('node_id')->all();
-            $this->restrictedNodeIdsCache[$key] = $nodeIds === [] ? null : $nodeIds;
+            $restricted = $nodeIds !== [] || $this->roles->contains('restricted_to_nodes', true);
+            $this->restrictedNodeIdsCache[$key] = $restricted ? $nodeIds : null;
         }
 
         return $this->restrictedNodeIdsCache[$key];
+    }
+
+    /**
+     * Whether the user's roles limit them to certain nodes.
+     */
+    public function isNodeRestricted(): bool
+    {
+        return !$this->isRootAdmin() && $this->restrictedNodeIds() !== null;
     }
 
     public function subusers(): HasMany
@@ -429,6 +464,11 @@ class User extends Model implements AuthenticatableContract, AuthorizableContrac
 
     protected function hasPermission(Server $server, string $permission = ''): bool
     {
+        // The demo accounts are shared publicly, so nobody may change a server, not even its owner.
+        if (config('panel.demo') && !in_array($permission, SubuserPermission::readOnly(), true)) {
+            return false;
+        }
+
         if ($server->owner_id === $this->id) {
             return true;
         }

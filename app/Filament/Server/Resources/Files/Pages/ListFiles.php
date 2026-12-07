@@ -4,6 +4,7 @@ namespace App\Filament\Server\Resources\Files\Pages;
 
 use App\Enums\CustomizationKey;
 use App\Enums\EditorLanguages;
+use App\Enums\ResourceLimit;
 use App\Enums\SubuserPermission;
 use App\Enums\TablerIcon;
 use App\Exceptions\Repository\FileExistsException;
@@ -19,6 +20,7 @@ use App\Models\Server;
 use App\Repositories\Daemon\DaemonFileRepository;
 use App\Traits\Filament\CanCustomizeHeaderActions;
 use App\Traits\Filament\CanCustomizeHeaderWidgets;
+use App\Traits\Filament\ThrottlesServerResources;
 use Exception;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
@@ -44,8 +46,11 @@ use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Enums\PaginationMode;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Routing\Route;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route as RouteFacade;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
@@ -54,6 +59,7 @@ class ListFiles extends ListRecords
 {
     use CanCustomizeHeaderActions;
     use CanCustomizeHeaderWidgets;
+    use ThrottlesServerResources;
 
     protected static string $resource = FileResource::class;
 
@@ -100,7 +106,8 @@ class ListFiles extends ListRecords
             ->defaultPaginationPageOption(50)
             ->deferLoading()
             ->searchable()
-            ->query(fn () => File::get($server, $this->path)->orderByDesc('is_directory'))
+            // Booting the Sushi model contacts the node, so wait until the deferred load to do it.
+            ->query(fn () => $this->isTableLoaded() ? File::get($server, $this->path)->orderByDesc('is_directory') : File::none())
             ->defaultSort('name')
             ->columns([
                 TextColumn::make('name')
@@ -134,6 +141,8 @@ class ListFiles extends ListRecords
                 Action::make('view')
                     ->authorize(fn () => user()?->can(SubuserPermission::FileRead, $server))
                     ->label(trans('server/file.actions.open'))
+                    ->hiddenLabel()
+                    ->tooltip(trans('server/file.actions.open'))
                     ->icon(TablerIcon::Eye)
                     ->visible(fn (File $file) => $file->is_directory)
                     ->url(fn (File $file) => self::getUrl(['path' => join_paths($this->path, $file->name)])),
@@ -339,7 +348,7 @@ class ListFiles extends ListRecords
                             $this->refreshPage();
                         }),
                     Action::make('fm_unarchive')
-                        ->authorize(fn () => user()?->can(SubuserPermission::FileArchive, $server))
+                        ->authorize(fn () => user()?->can(SubuserPermission::FileCreate, $server))
                         ->label(trans('server/file.actions.unarchive.title'))
                         ->icon(TablerIcon::Archive)->iconSize(IconSize::Large)
                         ->visible(fn (File $file) => $file->isArchive())
@@ -549,17 +558,46 @@ class ListFiles extends ListRecords
                     ->view('filament.server.pages.file-upload'),
                 Action::make('uploadURL')
                     ->authorize(fn () => user()?->can(SubuserPermission::FileCreate, $server))
+                    ->label(trans('server/file.actions.upload.from_url'))
                     ->hiddenLabel()->icon(TablerIcon::WorldDownload)
                     ->tooltip(trans('server/file.actions.upload.from_url'))
                     ->modalHeading(trans('server/file.actions.upload.from_url'))
                     ->color('success')
-                    ->action(function ($data) {
-                        $this->getDaemonFileRepository()->pull($data['url'], $this->path);
+                    ->action(function ($data) use ($server) {
+                        static::throttle(ResourceLimit::FilePull, $server);
+
+                        try {
+                            $this->getDaemonFileRepository()->pull($data['url'], $this->path);
+                        } catch (RequestException|ConnectionException $exception) {
+                            // A refusal is about the link the user gave, only a node that can't be reached or doesn't match its token is worth logging.
+                            if ($exception instanceof ConnectionException) {
+                                Log::error('The node did not accept the file pull request.', [
+                                    'server' => $server->uuid,
+                                    'node' => $server->node_id,
+                                    'exception' => $exception,
+                                ]);
+                            }
+
+                            Notification::make()
+                                ->title(trans('server/file.actions.upload.pull_failed'))
+                                ->body($exception instanceof RequestException ? ($exception->response->json('error') ?? $exception->getMessage()) : $exception->getMessage())
+                                ->danger()
+                                ->send();
+
+                            return;
+                        }
 
                         Activity::event('server:file.pull')
                             ->property('url', $data['url'])
                             ->property('directory', $this->path)
                             ->log();
+
+                        // The node downloads the file in the background, so it is usually not there yet.
+                        Notification::make()
+                            ->title(trans('server/file.actions.upload.pull_started'))
+                            ->body(trans('server/file.actions.upload.pull_started_body'))
+                            ->success()
+                            ->send();
 
                         $this->refreshPage();
                     })
@@ -571,6 +609,7 @@ class ListFiles extends ListRecords
                     ]),
                 Action::make('search')
                     ->authorize(fn () => user()?->can(SubuserPermission::FileRead, $server))
+                    ->label(trans('server/file.actions.nested_search.title'))
                     ->hiddenLabel()
                     ->tooltip(trans('server/file.actions.nested_search.title'))
                     ->color('primary')
@@ -590,6 +629,7 @@ class ListFiles extends ListRecords
                         'path' => $this->path,
                     ]))),
                 ConnectSftpAction::make()
+                    ->label(trans('server/file.actions.connect_sftp'))
                     ->hiddenLabel()
                     ->tooltip(trans('server/file.actions.connect_sftp'))
                     ->directory($this->path),

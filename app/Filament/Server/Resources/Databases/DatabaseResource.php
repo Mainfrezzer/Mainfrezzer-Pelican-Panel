@@ -2,8 +2,10 @@
 
 namespace App\Filament\Server\Resources\Databases;
 
+use App\Enums\ResourceLimit;
 use App\Enums\SubuserPermission;
 use App\Enums\TablerIcon;
+use App\Exceptions\DisplayException;
 use App\Filament\Components\Actions\RotateDatabasePasswordAction;
 use App\Filament\Components\Tables\Columns\DateTimeColumn;
 use App\Filament\Server\Resources\Databases\Pages\ListDatabases;
@@ -17,6 +19,7 @@ use App\Traits\Filament\CanCustomizeRelations;
 use App\Traits\Filament\CanModifyForm;
 use App\Traits\Filament\CanModifyTable;
 use App\Traits\Filament\HasLimitBadge;
+use App\Traits\Filament\ThrottlesServerResources;
 use BackedEnum;
 use Exception;
 use Filament\Actions\CreateAction;
@@ -34,6 +37,7 @@ use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Str;
+use Livewire\Component;
 
 class DatabaseResource extends Resource
 {
@@ -43,6 +47,7 @@ class DatabaseResource extends Resource
     use CanModifyForm;
     use CanModifyTable;
     use HasLimitBadge;
+    use ThrottlesServerResources;
 
     protected static ?string $model = Database::class;
 
@@ -74,6 +79,9 @@ class DatabaseResource extends Resource
         /** @var Server $server */
         $server = Filament::getTenant();
 
+        // Hidden fields are still hydrated, so secrets must only be put into the state when the user may see them.
+        $canViewPassword = (bool) user()?->can(SubuserPermission::DatabaseViewPassword, $server);
+
         return $schema
             ->components([
                 TextInput::make('host')
@@ -89,13 +97,13 @@ class DatabaseResource extends Resource
                 TextInput::make('password')
                     ->label(trans('server/database.password'))
                     ->password()->revealable()
-                    ->hidden(fn () => !user()?->can(SubuserPermission::DatabaseViewPassword, $server))
+                    ->hidden(fn () => !$canViewPassword)
                     ->hintAction(
                         RotateDatabasePasswordAction::make()
                             ->authorize(fn () => user()?->can(SubuserPermission::DatabaseUpdate, $server))
                     )
                     ->copyable()
-                    ->formatStateUsing(fn (Database $database) => $database->password),
+                    ->formatStateUsing(fn (Database $database) => $canViewPassword ? $database->password : null),
                 TextInput::make('remote')
                     ->label(trans('server/database.remote')),
                 TextInput::make('max_connections')
@@ -104,10 +112,10 @@ class DatabaseResource extends Resource
                 TextInput::make('jdbc')
                     ->label(trans('server/database.jdbc'))
                     ->password()->revealable()
-                    ->hidden(!user()?->can(SubuserPermission::DatabaseViewPassword, $server))
+                    ->hidden(fn () => !$canViewPassword)
                     ->copyable()
                     ->columnSpanFull()
-                    ->formatStateUsing(fn (Database $database) => $database->jdbc),
+                    ->formatStateUsing(fn (Database $database) => $canViewPassword ? $database->jdbc : null),
             ]);
     }
 
@@ -142,9 +150,12 @@ class DatabaseResource extends Resource
                     ->modalHeading(fn (Database $database) => trans('server/database.viewing', ['database' => $database->database])),
                 DeleteAction::make()
                     ->successNotificationTitle(null)
-                    ->using(function (Database $database, DatabaseManagementService $service) {
+                    ->using(function (Database $database, DatabaseManagementService $service, Component $livewire) {
                         try {
                             $service->delete($database);
+
+                            // The database count is shown in the sidebar.
+                            $livewire->dispatch('refresh-sidebar');
 
                             Notification::make()
                                 ->title(trans('server/database.delete_notification', ['database' => $database->database]))
@@ -178,24 +189,36 @@ class DatabaseResource extends Resource
                                     ->columnSpan(2)
                                     ->required()
                                     ->placeholder(trans('server/database.database_host_select'))
-                                    ->options(fn () => $server->node->databaseHosts->mapWithKeys(fn (DatabaseHost $databaseHost) => [$databaseHost->id => $databaseHost->name])),
+                                    ->options(fn () => $server->node->databaseHosts->mapWithKeys(fn (DatabaseHost $databaseHost) => [$databaseHost->id => $databaseHost->name]))
+                                    // Nothing to choose with a single host.
+                                    ->default(fn () => $server->node->databaseHosts->count() === 1 ? $server->node->databaseHosts->first()->id : null),
+                                // The same rules as the client API: these values end up in statements run on the database host.
                                 TextInput::make('database')
                                     ->label(trans('server/database.name'))
                                     ->columnSpan(1)
                                     ->prefix('s'. $server->id . '_')
+                                    ->alphaDash()
+                                    ->minLength(3)
+                                    ->maxLength(48)
                                     ->hintIcon(TablerIcon::QuestionMark, trans('server/database.name_hint')),
                                 TextInput::make('remote')
                                     ->label(trans('server/database.connections_from'))
                                     ->columnSpan(1)
+                                    ->required()
+                                    ->rules(Database::getRulesForField('remote'))
                                     ->default('%'),
                             ]),
                     ])
-                    ->action(function ($data, DatabaseManagementService $service) use ($server) {
+                    ->action(function ($data, DatabaseManagementService $service, Component $livewire) use ($server) {
+                        static::throttle(ResourceLimit::DatabaseCreate, $server);
+
                         $data['database'] ??= Str::random(12);
                         $data['database'] = $service->generateUniqueDatabaseName($data['database'], $server->id);
 
                         try {
                             $service->create($server, $data);
+
+                            $livewire->dispatch('refresh-sidebar');
 
                             Notification::make()
                                 ->title(trans('server/database.create_notification', ['database' => $data['database']]))
@@ -204,6 +227,7 @@ class DatabaseResource extends Resource
                         } catch (Exception $exception) {
                             Notification::make()
                                 ->title(trans('server/database.create_notification_fail', ['database' => $data['database']]))
+                                ->body($exception instanceof DisplayException ? $exception->getMessage() : null)
                                 ->danger()
                                 ->send();
 

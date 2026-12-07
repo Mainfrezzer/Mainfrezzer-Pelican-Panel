@@ -21,6 +21,7 @@ use App\Services\Helpers\EggHubService;
 use App\Services\Servers\RandomWordService;
 use App\Services\Servers\ServerCreationService;
 use App\Services\Users\UserCreationService;
+use App\Traits\Filament\CanCustomizeFormComponents;
 use App\Traits\Filament\CanCustomizeHeaderActions;
 use App\Traits\Filament\CanCustomizeHeaderWidgets;
 use App\Traits\Filament\CanCustomizeSteps;
@@ -62,6 +63,7 @@ use Random\RandomException;
 
 class CreateServer extends CreateRecord
 {
+    use CanCustomizeFormComponents;
     use CanCustomizeHeaderActions;
     use CanCustomizeHeaderWidgets;
     use CanCustomizeSteps;
@@ -377,7 +379,7 @@ class CreateServer extends CreateRecord
 
     public function form(Schema $schema): Schema
     {
-        return $schema
+        return static::applyCustomFormComponents($schema
             ->components([
                 Wizard::make($this->getSteps())
                     ->columnSpanFull()
@@ -393,7 +395,7 @@ class CreateServer extends CreateRecord
                             {{ trans('admin/server.create') }}
                         </x-filament::icon-button>
                     BLADE))),
-            ]);
+            ]));
     }
 
     /**
@@ -488,7 +490,9 @@ class CreateServer extends CreateRecord
                         ->preload()
                         ->afterStateUpdated(function (Set $set, $state) {
                             $set('allocation_id', null);
-                            $this->node = Node::find($state);
+                            // The node comes from the form state, so it is looked up among the nodes
+                            // the admin can access, like the node select offers.
+                            $this->node = user()?->accessibleNodes()->find($state);
                             $this->applyRestoreAllocations($set, $this->node);
                         }),
 
@@ -552,7 +556,7 @@ class CreateServer extends CreateRecord
                         })
                         ->getOptionLabelFromRecordUsing(fn (Allocation $allocation) => $allocation->address ?? '')
                         ->placeholder(function (Get $get) {
-                            $node = Node::find($get('node_id'));
+                            $node = user()?->accessibleNodes()->find($get('node_id'));
 
                             if ($node?->allocations) {
                                 return trans('admin/server.select_allocation');
@@ -563,8 +567,11 @@ class CreateServer extends CreateRecord
                         ->relationship(
                             'allocation',
                             'ip',
+                            // The node comes from the form state, so only allocations of nodes the admin
+                            // can access are offered, like the node select does.
                             fn (Builder $query, Get $get) => $query
                                 ->where('node_id', $get('node_id'))
+                                ->whereIn('node_id', user()?->accessibleNodes()->pluck('id'))
                                 ->whereNull('server_id'),
                         )
                         ->createOptionAction(fn (Action $action) => $action->authorize(fn () => user()?->can('create', Allocation::class)))
@@ -573,7 +580,7 @@ class CreateServer extends CreateRecord
 
                             return [
                                 Select::make('allocation_ip')
-                                    ->options(fn (Get $get) => collect(Node::find($getPage('node_id'))?->ipAddresses())
+                                    ->options(fn (Get $get) => collect(user()?->accessibleNodes()->find($getPage('node_id'))?->ipAddresses())
                                         ->when($get('allocation_ip'), fn ($ips, $current) => $ips->push($current))
                                         ->unique()
                                         ->mapWithKeys(fn (string $ip) => [$ip => $ip]))
@@ -618,7 +625,7 @@ class CreateServer extends CreateRecord
                                     ->live()
                                     ->disabled(fn (Get $get) => empty($get('allocation_ip')))
                                     ->afterStateUpdated(fn ($state, Set $set, Get $get) => $set('allocation_ports',
-                                        CreateServer::retrieveValidPorts(Node::find($getPage('node_id')), $state, $get('allocation_ip')))
+                                        CreateServer::retrieveValidPorts(user()?->accessibleNodes()->findOrFail($getPage('node_id')), $state, $get('allocation_ip')))
                                     )
                                     ->splitKeys(['Tab', ' ', ','])
                                     ->required(),
@@ -660,6 +667,7 @@ class CreateServer extends CreateRecord
                                     'ip',
                                     fn (Builder $query, Get $get, Select $component, $state) => $query
                                         ->where('node_id', $get('../../node_id'))
+                                        ->whereIn('node_id', user()?->accessibleNodes()->pluck('id'))
                                         ->whereNot('id', $get('../../allocation_id'))
                                         ->whereNull('server_id'),
                                 ),
@@ -686,7 +694,7 @@ class CreateServer extends CreateRecord
                 ])
                 ->schema([
                     Select::make('egg_id')
-                        ->label(trans('admin/server.name'))
+                        ->label(trans('admin/server.egg'))
                         ->prefixIcon(TablerIcon::Egg)
                         ->relationship('egg', 'name')
                         ->columnSpan([
@@ -698,10 +706,18 @@ class CreateServer extends CreateRecord
                         ->searchable()
                         ->preload()
                         ->live()
-                        ->afterStateUpdated(function ($state, Set $set, Get $get, $old) {
+                        ->afterStateUpdated(function ($state, Set $set, Get $get, $old, Select $component) {
+                            // An error from an earlier attempt without an egg no longer applies.
+                            $this->resetErrorBag($component->getStatePath());
+
                             $egg = Egg::query()->find($state);
-                            $set('startup', '');
-                            $set('image', '');
+                            $startup = Arr::first($egg->startup_commands ?? []);
+                            $set('startup', $startup ?? '');
+                            $set('select_startup', $startup ?? 'custom');
+
+                            $image = Arr::first($egg->docker_images ?? []);
+                            $set('image', $image ?? '');
+                            $set('select_image', $image ?? 'ghcr.io/custom-image');
 
                             $variables = $egg->variables ?? [];
                             $serverVariables = collect();
@@ -781,19 +797,15 @@ class CreateServer extends CreateRecord
                         ->hidden(fn (Get $get) => $get('egg_id') === null)
                         ->required()
                         ->live()
-                        ->afterStateUpdated(fn (Set $set, $state) => $set('startup', $state))
-                        ->options(function ($state, Get $get, Set $set) {
+                        ->options(function (Get $get) {
                             $egg = Egg::query()->find($get('egg_id'));
-                            $startups = $egg->startup_commands ?? [];
 
-                            $currentStartup = $get('startup');
-                            if (!$currentStartup && $startups) {
-                                $currentStartup = collect($startups)->first();
-                                $set('startup', $currentStartup);
-                                $set('select_startup', $currentStartup);
+                            return array_flip($egg->startup_commands ?? []) + ['custom' => 'Custom Startup'];
+                        })
+                        ->afterStateUpdated(function (Set $set, string $state) {
+                            if ($state !== 'custom') {
+                                $set('startup', $state);
                             }
-
-                            return array_flip($startups) + ['custom' => 'Custom Startup'];
                         })
                         ->selectablePlaceholder(false)
                         ->columnSpanFull(),
@@ -820,6 +832,7 @@ class CreateServer extends CreateRecord
                     Hidden::make('environment')->default([]),
 
                     Section::make(trans('admin/server.variables'))
+                        ->key('variables', isInheritable: false)
                         ->icon(TablerIcon::Eggs)
                         ->iconColor('primary')
                         ->hidden(fn (Get $get) => $get('egg_id') === null)
@@ -861,6 +874,7 @@ class CreateServer extends CreateRecord
                 ->completedIcon(TablerIcon::Check)
                 ->schema([
                     Fieldset::make(trans('admin/server.resource_limits'))
+                        ->key('resource_limits', isInheritable: false)
                         ->columnSpan(6)
                         ->columns([
                             'default' => 1,
@@ -971,6 +985,7 @@ class CreateServer extends CreateRecord
                         ]),
 
                     Fieldset::make(trans('admin/server.advanced_limits'))
+                        ->key('advanced_limits', isInheritable: false)
                         ->columnSpan(6)
                         ->columns([
                             'default' => 1,
@@ -1085,6 +1100,7 @@ class CreateServer extends CreateRecord
                         ]),
 
                     Fieldset::make(trans('admin/server.feature_limits'))
+                        ->key('feature_limits', isInheritable: false)
                         ->inlineLabel()
                         ->columnSpan(6)
                         ->columns([
@@ -1117,6 +1133,7 @@ class CreateServer extends CreateRecord
                                 ->default(0),
                         ]),
                     Fieldset::make(trans('admin/server.docker_settings'))
+                        ->key('docker_settings', isInheritable: false)
                         ->columns([
                             'default' => 1,
                             'sm' => 2,
@@ -1127,20 +1144,17 @@ class CreateServer extends CreateRecord
                         ->schema(fn (Get $get) => [
                             Select::make('select_image')
                                 ->label(trans('admin/server.image_name'))
+                                ->required()
                                 ->live()
-                                ->afterStateUpdated(fn (Set $set, $state) => $set('image', $state))
-                                ->options(function ($state, Get $get, Set $set) {
-                                    $egg = Egg::query()->find($get('egg_id'));
-                                    $images = $egg->docker_images ?? [];
-
-                                    $currentImage = $get('image');
-                                    if (!$currentImage && $images) {
-                                        $defaultImage = collect($images)->first();
-                                        $set('image', $defaultImage);
-                                        $set('select_image', $defaultImage);
+                                ->afterStateUpdated(function (Set $set, string $state) {
+                                    if ($state !== 'ghcr.io/custom-image') {
+                                        $set('image', $state);
                                     }
+                                })
+                                ->options(function (Get $get) {
+                                    $egg = Egg::query()->find($get('egg_id'));
 
-                                    return array_flip($images) + ['ghcr.io/custom-image' => 'Custom Image'];
+                                    return array_flip($egg->docker_images ?? []) + ['ghcr.io/custom-image' => 'Custom Image'];
                                 })
                                 ->selectablePlaceholder(false)
                                 ->columnSpan([
@@ -1152,6 +1166,7 @@ class CreateServer extends CreateRecord
 
                             TextInput::make('image')
                                 ->label(trans('admin/server.image'))
+                                ->live()
                                 ->required()
                                 ->afterStateUpdated(function ($state, Get $get, Set $set) {
                                     $egg = Egg::query()->find($get('egg_id'));

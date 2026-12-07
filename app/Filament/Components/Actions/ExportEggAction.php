@@ -20,6 +20,10 @@ class ExportEggAction extends Action
     {
         parent::setUp();
 
+        $this->label(trans('filament-actions::export.modal.actions.export.label'));
+
+        $this->hiddenLabel();
+
         $this->tooltip(trans('filament-actions::export.modal.actions.export.label'));
 
         $this->icon(TablerIcon::Download);
@@ -28,7 +32,7 @@ class ExportEggAction extends Action
 
         $this->authorize(fn () => user()?->can('export egg'));
 
-        $this->modalHeading(fn (Egg $egg) => trans('filament-actions::export.modal.actions.export.label') . '  ' . $egg->name);
+        $this->modalHeading(fn (Egg $egg) => trans('filament-actions::export.modal.actions.export.label') . ' ' . $egg->name);
 
         $this->modalIcon($this->icon);
 

@@ -7,6 +7,7 @@ use App\Filament\Admin\Resources\Servers\Pages\EditServer;
 use App\Filament\Admin\Resources\Users\Pages\EditUser;
 use App\Filament\Components\Actions\ViewConsoleAction;
 use App\Models\Server;
+use App\Traits\Filament\AuthorizesOwnerRecord;
 use Filament\Actions\EditAction;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Tables\Columns\TextColumn;
@@ -15,6 +16,8 @@ use Illuminate\Database\Eloquent\Builder;
 
 class ServersRelationManager extends RelationManager
 {
+    use AuthorizesOwnerRecord;
+
     protected static string $relationship = 'servers';
 
     public function table(Table $table): Table
@@ -24,7 +27,8 @@ class ServersRelationManager extends RelationManager
             ->emptyStateDescription(trans('admin/egg.no_servers'))
             ->emptyStateHeading(trans('admin/egg.no_servers_help'))
             ->heading(trans('admin/egg.servers'))
-            ->modifyQueryUsing(fn (Builder $query) => $query->with([
+            // Like the server list, admins only see the servers on the nodes they can access.
+            ->modifyQueryUsing(fn (Builder $query) => $query->whereIn('servers.node_id', user()?->accessibleNodes()->pluck('id'))->with([
                 'node',
                 'user.roles',
                 // ViewConsoleAction only looks for the viewer's own subuser.

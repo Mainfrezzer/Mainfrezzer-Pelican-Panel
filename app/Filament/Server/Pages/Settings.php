@@ -245,6 +245,7 @@ class Settings extends ServerFormPage
                     ]),
                 Section::make(trans('server/setting.notifications.title'))
                     ->columnSpanFull()
+                    ->hidden(fn (Server $server) => !user()?->can(SubuserPermission::BackupRead, $server))
                     ->schema([
                         Toggle::make(ServerUserSettingKey::ManualBackupNotifications->value)
                             ->label(trans('server/setting.notifications.backup_manual.label'))
@@ -262,7 +263,18 @@ class Settings extends ServerFormPage
 
     protected function fillForm(): void
     {
-        $data = $this->getRecord()->attributesToArray();
+        $data = $this->getRecord()->only([
+            'name',
+            'description',
+            'uuid',
+            'uuid_short',
+            'cpu',
+            'memory',
+            'disk',
+            'backup_limit',
+            'database_limit',
+            'allocation_limit',
+        ]);
 
         foreach (ServerUserSettingKey::cases() as $key) {
             $data[$key->value] = (bool) user()?->getServerSetting($this->getRecord(), $key);
@@ -273,7 +285,9 @@ class Settings extends ServerFormPage
 
     public function updateNotificationSetting(ServerUserSettingKey $key, bool $state): void
     {
-        user()?->updateServerSetting($this->getRecord(), $key, $state);
+        abort_unless(user()?->can(SubuserPermission::BackupRead, $this->getRecord()), 403);
+
+        user()->updateServerSetting($this->getRecord(), $key, $state);
 
         Notification::make()
             ->title(trans('server/setting.notifications.saved'))
@@ -296,6 +310,10 @@ class Settings extends ServerFormPage
                 Activity::event('server:settings.rename')
                     ->property(['old' => $original, 'new' => $name])
                     ->log();
+
+                // The server's name is shown in the sidebar and the top bar.
+                $this->dispatch('refresh-sidebar');
+                $this->dispatch('refresh-topbar');
             }
 
             Notification::make()

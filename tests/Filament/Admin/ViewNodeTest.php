@@ -70,6 +70,25 @@ it('forbids the edit page for a view-only user', function () {
         ->assertForbidden();
 });
 
+it('forbids the relation managers of the edit page for a view-only user', function () {
+    $node = Node::factory()->create();
+
+    [$user] = generateTestAccount([]);
+    $user->syncRoles(nodeRole('Node Viewer', [
+        RolePermissionModels::Node->viewAny(),
+        RolePermissionModels::Node->view(),
+        RolePermissionModels::Allocation->viewAny(),
+    ]));
+
+    Filament::setCurrentPanel(Filament::getPanel('admin'));
+    $this->actingAs($user);
+
+    livewire(AllocationsRelationManager::class, ['ownerRecord' => $node, 'pageClass' => ViewNode::class])
+        ->assertSuccessful();
+    livewire(AllocationsRelationManager::class, ['ownerRecord' => $node, 'pageClass' => EditNode::class])
+        ->assertForbidden();
+});
+
 it('hides the reset-token action on the view page but keeps it on edit', function () {
     $node = Node::factory()->create();
 
@@ -147,6 +166,24 @@ it('keeps the real daemon token in the config preview on the edit page', functio
     livewire(EditNode::class, ['record' => $node->getKey()])
         ->assertSuccessful()
         ->assertSee($node->daemon_token);
+});
+
+it('shows the real daemon token on the view page to a user who may update the node', function () {
+    $node = Node::factory()->create();
+
+    [$editor] = generateTestAccount([]);
+    $editor->syncRoles(nodeRole('Node Editor', [
+        RolePermissionModels::Node->viewAny(),
+        RolePermissionModels::Node->view(),
+        RolePermissionModels::Node->update(),
+    ]));
+
+    Filament::setCurrentPanel(Filament::getPanel('admin'));
+    $this->actingAs($editor);
+    livewire(ViewNode::class, ['record' => $node->getKey()])
+        ->assertSuccessful()
+        ->assertSee($node->daemon_token)
+        ->assertSee($node->daemon_token_id);
 });
 
 it('shows the view row action only when the user cannot edit', function () {

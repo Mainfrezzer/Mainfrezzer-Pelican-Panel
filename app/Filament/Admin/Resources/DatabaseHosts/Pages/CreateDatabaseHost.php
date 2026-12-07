@@ -74,7 +74,7 @@ class CreateDatabaseHost extends CreateRecord
                         ->dehydrated(false)
                         ->live()
                         ->columnSpanFull()
-                        ->afterStateUpdated(fn ($state, Set $set) => $state ? $set('panel_ip', gethostbyname(str(config('app.url'))->replace(['http:', 'https:', '/'], ''))) : '127.0.0.1'),
+                        ->afterStateUpdated(fn ($state, Set $set) => $set('panel_ip', $state ? gethostbyname((string) parse_url(config('app.url'), PHP_URL_HOST)) : '127.0.0.1')),
                     Hidden::make('panel_ip')
                         ->default('127.0.0.1')
                         ->dehydrated(false),
@@ -170,6 +170,8 @@ class CreateDatabaseHost extends CreateRecord
                         ->preload()
                         ->helperText(trans('admin/databasehost.linked_nodes_help'))
                         ->label(trans('admin/databasehost.linked_nodes'))
+                        // Without nodes a host serves every node, which a node-restricted admin may not set up.
+                        ->required(fn () => user()?->isNodeRestricted() ?? false)
                         // Selecting only non-json fields to prevent Postgres from choking on DISTINCT JSON columns
                         ->relationship('nodes', 'name', fn (Builder $query) => $query->select(['nodes.id', 'nodes.name'])->whereIn('nodes.id', user()?->accessibleNodes()->pluck('id'))),
                 ]),

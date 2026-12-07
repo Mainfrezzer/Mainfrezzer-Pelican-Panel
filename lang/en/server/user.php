@@ -72,12 +72,12 @@ return [
         'user_update' => 'Allows a user to modify other users associated with this server.',
         'user_delete' => 'Allows a user to delete other users associated with this server.',
 
-        'file_create' => 'Allows a user permission to create new files and directories.',
+        'file_create' => 'Allows a user permission to create new files and directories. This will also allow the user to decompress existing archives.',
         'file_read' => 'Allows a user to view the contents of a directory, but not view the contents of or download files.',
         'file_read_content' => 'Allows a user to view the contents of a given file. This will also allow the user to download files.',
         'file_update' => 'Allows a user to update files and folders associated with the server.',
         'file_delete' => 'Allows a user to delete files and directories.',
-        'file_archive' => 'Allows a user to create file archives and decompress existing archives.',
+        'file_archive' => 'Allows a user to create file archives.',
         'file_sftp' => 'Allows a user to perform the above file actions using a SFTP client.',
 
         'allocation_read' => 'Allows a user to view all allocations currently assigned to this server. Users with any level of access to this server can always view the primary allocation.',
@@ -94,7 +94,7 @@ return [
         'schedule_create' => 'Allows a user to create a new schedule for the server.',
         'schedule_read' => 'Allows a user permission to view schedules for a server.',
         'schedule_update' => 'Allows a user permission to make modifications to an existing server schedule.',
-        'schedule_delete' => 'Allows a user to delete a schedule for the server.',
+        'schedule_delete' => 'Allows a user to delete a schedule or its tasks for the server.',
 
         'backup_create' => 'Allows a user to create new backups for this server.',
         'backup_read' => 'Allows a user to view all backups that exist for this server.',

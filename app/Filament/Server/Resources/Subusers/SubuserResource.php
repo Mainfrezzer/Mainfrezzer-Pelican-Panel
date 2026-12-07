@@ -2,9 +2,9 @@
 
 namespace App\Filament\Server\Resources\Subusers;
 
+use App\Enums\ResourceLimit;
 use App\Enums\SubuserPermission;
 use App\Enums\TablerIcon;
-use App\Facades\Activity;
 use App\Filament\Server\Resources\Subusers\Pages\ListSubusers;
 use App\Models\Server;
 use App\Models\Subuser;
@@ -16,6 +16,7 @@ use App\Traits\Filament\CanCustomizePages;
 use App\Traits\Filament\CanCustomizeRelations;
 use App\Traits\Filament\CanModifyTable;
 use App\Traits\Filament\HasLimitBadge;
+use App\Traits\Filament\ThrottlesServerResources;
 use BackedEnum;
 use Exception;
 use Filament\Actions\Action;
@@ -46,6 +47,7 @@ class SubuserResource extends Resource
     use CanCustomizeRelations;
     use CanModifyTable;
     use HasLimitBadge;
+    use ThrottlesServerResources;
 
     protected static ?string $model = Subuser::class;
 
@@ -271,6 +273,8 @@ class SubuserResource extends Resource
                     ->successNotificationTitle(null)
                     ->failureNotificationTitle(null)
                     ->action(function (Action $action, array $data, SubuserCreationService $service) use ($server) {
+                        static::throttle(ResourceLimit::SubuserCreate, $server);
+
                         $email = strtolower($data['email']);
 
                         $permissions = collect($data)
@@ -281,14 +285,7 @@ class SubuserResource extends Resource
                             ->all();
 
                         try {
-                            $subuser = $service->handle($server, $email, $permissions);
-
-                            Activity::event('server:subuser.create')
-                                ->subject($subuser->user)
-                                ->property([
-                                    'email' => $data['email'],
-                                    'permissions' => $permissions,
-                                ]);
+                            $service->handle($server, $email, $permissions);
 
                             Notification::make()
                                 ->title(trans('server/user.notification_add'))

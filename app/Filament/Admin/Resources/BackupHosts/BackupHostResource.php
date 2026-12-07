@@ -2,6 +2,7 @@
 
 namespace App\Filament\Admin\Resources\BackupHosts;
 
+use App\Eloquent\BackupQueryBuilder;
 use App\Enums\TablerIcon;
 use App\Extensions\BackupAdapter\BackupAdapterService;
 use App\Filament\Admin\Resources\BackupHosts\Pages\CreateBackupHost;
@@ -80,7 +81,8 @@ class BackupHostResource extends Resource
                     ->label(trans('admin/backuphost.schema'))
                     ->badge(),
                 TextColumn::make('backups_count')
-                    ->counts('backups')
+                    // Only the backups of the user's nodes, a global host also holds other nodes' backups.
+                    ->counts(['backups' => fn (BackupQueryBuilder $query) => $query->accessibleBy(user())])
                     ->label(trans('admin/backuphost.backups')),
                 TextColumn::make('nodes.name')
                     ->badge()
@@ -113,15 +115,23 @@ class BackupHostResource extends Resource
                     ->selectablePlaceholder(false)
                     ->searchable()
                     ->options(fn (BackupAdapterService $service) => $service->getMappings())
-                    ->live(onBlur: true),
+                    ->live(onBlur: true)
+                    // The configuration fields only exist once a schema is picked, give them their default state
+                    // so fields like toggles have a state to bind to.
+                    ->afterStateUpdated(fn (Select $component) => $component->getContainer()->getComponent('configuration')?->getChildSchema()->fill()),
                 Select::make('node_ids')
                     ->label(trans('admin/backuphost.linked_nodes'))
                     ->multiple()
                     ->searchable()
                     ->preload()
+                    // Without nodes a host serves every node, which a node-restricted admin may not set up.
+                    ->required(fn () => user()?->isNodeRestricted() ?? false)
                     // Selecting only non-json fields to prevent Postgres from choking on DISTINCT JSON columns
                     ->relationship('nodes', 'name', fn (Builder $query) => $query->select(['nodes.id', 'nodes.name'])->whereIn('nodes.id', user()?->accessibleNodes()->pluck('id'))),
                 Section::make(trans('admin/backuphost.configuration'))
+                    ->key('configuration')
+                    // The configuration holds the host's credentials, only those who may change the host see it.
+                    ->hidden(fn (?BackupHost $record) => $record && !user()?->can('update', $record))
                     ->columnSpanFull()
                     ->columns()
                     ->schema(function (?BackupHost $backupHost, Get $get, BackupAdapterService $service) {
@@ -159,5 +169,12 @@ class BackupHostResource extends Resource
             'view' => ViewBackupHost::route('/{record}'),
             'edit' => EditBackupHost::route('/{record}/edit'),
         ];
+    }
+
+    public static function getEloquentQuery(): Builder
+    {
+        // Only the backup hosts the user may see, see BackupHost::scopeAccessibleBy().
+        return parent::getEloquentQuery()
+            ->whereIn('backup_hosts.id', BackupHost::query()->accessibleBy(user())->select('id'));
     }
 }

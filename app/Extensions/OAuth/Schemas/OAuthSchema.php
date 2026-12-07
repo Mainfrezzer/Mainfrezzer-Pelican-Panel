@@ -136,4 +136,11 @@ abstract class OAuthSchema implements OAuthSchemaInterface
 
         return (bool) config("extensions.OAUTH_{$id}_SHOULD_LINK_MISSING_USERS", false);
     }
+
+    public function isEmailVerified(OAuthUser $oauthUser): bool
+    {
+        // Read from the raw provider response: Socialite users have no __isset, so isset() on a property is always false.
+        // A missing flag means unverified. Providers that name it differently, or only hand out confirmed emails, override this.
+        return filter_var(data_get($oauthUser, 'email_verified'), FILTER_VALIDATE_BOOLEAN);
+    }
 }

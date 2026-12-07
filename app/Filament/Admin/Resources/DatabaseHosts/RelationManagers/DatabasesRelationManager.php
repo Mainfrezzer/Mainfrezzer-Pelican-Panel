@@ -7,6 +7,7 @@ use App\Filament\Components\Actions\RotateDatabasePasswordAction;
 use App\Filament\Components\Tables\Columns\DateTimeColumn;
 use App\Models\Database;
 use App\Services\Databases\DatabaseManagementService;
+use App\Traits\Filament\AuthorizesOwnerRecord;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\TextInput;
@@ -18,6 +19,8 @@ use Illuminate\Database\Eloquent\Builder;
 
 class DatabasesRelationManager extends RelationManager
 {
+    use AuthorizesOwnerRecord;
+
     protected static string $relationship = 'databases';
 
     public function form(Schema $schema): Schema
@@ -54,7 +57,9 @@ class DatabasesRelationManager extends RelationManager
         return $table
             ->recordTitleAttribute('database')
             ->heading(null)
-            ->modifyQueryUsing(fn (Builder $query) => $query->with(['server.node']))
+            // A host can hold the databases of servers on every node, a node-restricted
+            // admin only sees those of their nodes.
+            ->modifyQueryUsing(fn (Builder $query) => $query->whereIn('databases.id', Database::query()->accessibleBy(user())->select('databases.id'))->with(['server.node']))
             ->columns([
                 TextColumn::make('database'),
                 TextColumn::make('username')

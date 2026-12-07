@@ -4,6 +4,7 @@ namespace App\Services\Helpers;
 
 use Exception;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 
 class SoftwareVersionService
 {
@@ -85,12 +86,32 @@ class SoftwareVersionService
     {
         $latest = $this->latestWingsVersion();
 
-        return $version === 'develop' || $latest === null || version_compare($version, $latest, '>=');
+        return $this->isDevelopmentWings($version) || $latest === null || version_compare($version, $latest, '>=');
     }
 
     public function isCompatibleWings(string $version): bool
     {
-        return $version === 'develop' || version_compare($version, config('panel.wings.min_version'), '>=');
+        if ($this->isDevelopmentWings($version)) {
+            return true;
+        }
+
+        $min = config('panel.wings.min_version');
+
+        // Prereleases of a bare minimum meet it, so 1.0.0-rc.3 satisfies 1.0.0
+        if (!Str::contains($min, '-')) {
+            $version = Str::before(Str::before($version, '+'), '-');
+        }
+
+        return version_compare($version, $min, '>=');
+    }
+
+    /**
+     * Wings built from source without a release tag reports "develop" or another name
+     * instead of a version, such builds can't be compared and are taken as current.
+     */
+    private function isDevelopmentWings(string $version): bool
+    {
+        return preg_match('/^\d+\.\d+/', $version) !== 1;
     }
 
     /**

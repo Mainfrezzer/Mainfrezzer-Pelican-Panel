@@ -11,6 +11,7 @@ use App\Filament\Components\Actions\ViewConsoleAction;
 use App\Models\Server;
 use App\Models\User;
 use App\Services\Servers\SuspensionService;
+use App\Traits\Filament\AuthorizesOwnerRecord;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
 use Filament\Resources\RelationManagers\RelationManager;
@@ -21,12 +22,17 @@ use Illuminate\Database\Eloquent\Builder;
 
 class ServersRelationManager extends RelationManager
 {
+    use AuthorizesOwnerRecord;
+
     protected static string $relationship = 'servers';
 
     public function table(Table $table): Table
     {
         /** @var User $user */
         $user = $this->getOwnerRecord();
+
+        // The bulk (un)suspend actions may only touch the user's servers on nodes the admin can target.
+        $manageableServers = fn () => $user->servers()->whereIn('node_id', user()?->accessibleNodes()->pluck('id'));
 
         return $table
             ->heading(trans('admin/user.accessible_servers'))
@@ -38,26 +44,26 @@ class ServersRelationManager extends RelationManager
                     ->orWhereHas('subusers', fn (Builder $query) => $query->where('user_id', $user->id))
                 ))
             ->headerActions([
-                Action::make('toggle_suspend')
+                Action::make('exclude_toggle_suspend')
                     ->authorize(fn () => user()?->can('update server'))
-                    ->hidden(fn () => $user->servers()
+                    ->hidden(fn () => $manageableServers()
                         ->where(fn (Builder $query) => $query->whereNot('status', ServerState::Suspended)->orWhereNull('status'))
                         ->count() === 0
                     )
 
                     ->label(trans('admin/server.suspend_all'))
                     ->color('warning')
-                    ->action(function (SuspensionService $suspensionService) use ($user) {
-                        collect($user->servers)->filter(fn ($server) => !$server->isSuspended())
+                    ->action(function (SuspensionService $suspensionService) use ($manageableServers) {
+                        $manageableServers()->get()->filter(fn ($server) => !$server->isSuspended())
                             ->each(fn ($server) => $suspensionService->handle($server, SuspendAction::Suspend));
                     }),
-                Action::make('toggle_unsuspend')
+                Action::make('exclude_toggle_unsuspend')
                     ->authorize(fn () => user()?->can('update server'))
-                    ->hidden(fn () => $user->servers()->where('status', ServerState::Suspended)->count() === 0)
+                    ->hidden(fn () => $manageableServers()->where('status', ServerState::Suspended)->count() === 0)
                     ->label(trans('admin/server.unsuspend_all'))
                     ->color('primary')
-                    ->action(function (SuspensionService $suspensionService) use ($user) {
-                        collect($user->servers()->get())->filter(fn ($server) => $server->isSuspended())
+                    ->action(function (SuspensionService $suspensionService) use ($manageableServers) {
+                        $manageableServers()->get()->filter(fn ($server) => $server->isSuspended())
                             ->each(fn ($server) => $suspensionService->handle($server, SuspendAction::Unsuspend));
                     }),
             ])

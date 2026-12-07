@@ -5,12 +5,14 @@ namespace App\Providers\Filament;
 use App\Enums\CustomizationKey;
 use App\Filament\Pages\Auth\EditProfile;
 use App\Filament\Pages\Auth\Login;
+use App\Filament\Pages\Auth\SetUpRequiredMultiFactorAuthentication;
 use App\Http\Controllers\UpdateThemeController;
 use App\Http\Middleware\LanguageMiddleware;
 use App\Http\Middleware\PreventRequestForgery;
 use App\Http\Middleware\RedirectIfNotInstalled;
 use App\Http\Middleware\RequireTwoFactorAuthentication;
 use App\Http\Middleware\SetSecurityHeaders;
+use App\Http\Middleware\TrackUserSession;
 use App\Services\Helpers\PluginService;
 use App\Services\Helpers\ThemeService;
 use Filament\Actions\Action;
@@ -83,7 +85,9 @@ abstract class PanelProvider extends BasePanelProvider
             ->multiFactorAuthentication([
                 AppAuthentication::make()->recoverable(),
                 EmailAuthentication::make(),
-            ])
+            ], SetUpRequiredMultiFactorAuthentication::class)
+            ->requiresMultiFactorAuthentication()
+            ->multiFactorAuthenticationRequiredMiddlewareName(RequireTwoFactorAuthentication::class)
             ->middleware([
                 EncryptCookies::class,
                 AddQueuedCookiesToResponse::class,
@@ -100,7 +104,11 @@ abstract class PanelProvider extends BasePanelProvider
             ])
             ->authMiddleware([
                 Authenticate::class,
-                RequireTwoFactorAuthentication::class,
+                TrackUserSession::class,
+            ])
+            // Also sign out revoked devices on Livewire update requests.
+            ->persistentMiddleware([
+                TrackUserSession::class,
             ]);
     }
 }

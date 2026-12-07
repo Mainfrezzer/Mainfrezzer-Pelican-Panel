@@ -9,6 +9,7 @@ use App\Filament\Components\Actions\UpdateNodeAllocations;
 use App\Models\Allocation;
 use App\Models\Node;
 use App\Services\Allocations\AssignmentService;
+use App\Traits\Filament\AuthorizesOwnerRecord;
 use BackedEnum;
 use Exception;
 use Filament\Actions\Action;
@@ -32,6 +33,8 @@ use Illuminate\Database\Eloquent\Builder;
  */
 class AllocationsRelationManager extends RelationManager
 {
+    use AuthorizesOwnerRecord;
+
     protected static string $relationship = 'allocations';
 
     protected static string|BackedEnum|null $icon = TablerIcon::Network;
@@ -102,6 +105,7 @@ class AllocationsRelationManager extends RelationManager
                     ->url(fn (Allocation $allocation) => $allocation->server && user()?->can('update', $allocation->server) ? EditServer::getUrl(['record' => $allocation->server]) : null),
             ])
             ->emptyStateHeading(trans('admin/node.no_allocations'))
+            ->emptyStateDescription('')
             ->recordActions([
                 DeleteAction::make()
                     ->visible(fn (Allocation $allocation) => $allocation->server_id === null),

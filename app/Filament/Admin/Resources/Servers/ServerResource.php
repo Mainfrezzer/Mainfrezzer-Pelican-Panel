@@ -113,17 +113,18 @@ class ServerResource extends Resource
     /**
      * @throws Exception
      */
-    public static function getMountCheckboxList(Get $get): CheckboxList
+    public static function getMountCheckboxList(Get $get, ?Server $server = null): CheckboxList
     {
-        $allowedMounts = Mount::all();
-        $node = $get('node_id');
-        $egg = $get('egg_id');
+        // The form state is client controlled (even for disabled fields), so an existing server's node and egg are taken from the server itself
+        $node = $server ? $server->node_id : user()?->accessibleNodes()->whereKey($get('node_id'))->value('id');
+        $egg = $server ? $server->egg_id : $get('egg_id');
 
-        if ($node && $egg) {
-            $allowedMounts = $allowedMounts->filter(fn (Mount $mount) => ($mount->nodes->isEmpty() || $mount->nodes->contains($node)) &&
-                ($mount->eggs->isEmpty() || $mount->eggs->contains($egg))
-            );
-        }
+        $allowedMounts = Mount::query()
+            ->where(fn (Builder $query) => $query->whereDoesntHave('nodes')->orWhereHas('nodes', fn (Builder $query) => $query->where('nodes.id', $node)))
+            ->where(fn (Builder $query) => $query->whereDoesntHave('eggs')->orWhereHas('eggs', fn (Builder $query) => $query->where('eggs.id', $egg)))
+            ->get()
+            // Mounts already attached stay offered even when they no longer match, so saving keeps them and they can still be unticked
+            ->merge($server->mounts ?? []);
 
         return CheckboxList::make('mounts')
             ->hiddenLabel()
@@ -234,7 +235,8 @@ class ServerResource extends Resource
                                     'md' => 2,
                                     'lg' => 2,
                                 ])
-                                ->relationship('user', 'username')
+                                // The view page only needs the current owner, it must not list or search the other users
+                                ->relationship('user', 'username', fn (Builder $query, string $operation, ?Server $record) => $operation === 'view' ? $query->whereKey($record?->owner_id) : $query)
                                 ->searchable(['username', 'email'])
                                 ->getOptionLabelFromRecordUsing(fn (User $user) => "$user->username ($user->email)")
                                 ->preload()
@@ -323,22 +325,24 @@ class ServerResource extends Resource
                         ])
                         ->unique()
                         ->maxLength(255),
-                    Select::make('node_id')
+                    TextInput::make('node_name')
                         ->label(trans('admin/server.node'))
-                        ->relationship('node', 'name', fn (Builder $query) => $query->whereIn('id', user()?->accessibleNodes()->pluck('id')))
+                        ->formatStateUsing(fn (?Server $record) => $record?->node?->name)
                         ->columnSpan([
                             'default' => 2,
                             'sm' => 1,
                             'md' => 2,
                             'lg' => 3,
                         ])
-                        ->disabled(),
+                        ->readOnly()
+                        ->dehydrated(false),
                 ]),
             Tab::make('environment_configuration')
                 ->label(trans('admin/server.tabs.environment_configuration'))
                 ->icon(TablerIcon::BrandDocker)
                 ->schema([
                     Fieldset::make(trans('admin/server.resource_limits'))
+                        ->key('resource_limits', isInheritable: false)
                         ->columnSpanFull()
                         ->columns([
                             'default' => 1,
@@ -449,6 +453,7 @@ class ServerResource extends Resource
                         ]),
 
                     Fieldset::make(trans('admin/server.advanced_limits'))
+                        ->key('advanced_limits', isInheritable: false)
                         ->columnSpanFull()
                         ->columns([
                             'default' => 1,
@@ -570,6 +575,7 @@ class ServerResource extends Resource
                         ]),
 
                     Fieldset::make(trans('admin/server.feature_limits'))
+                        ->key('feature_limits', isInheritable: false)
                         ->inlineLabel()
                         ->columnSpanFull()
                         ->columns([
@@ -599,6 +605,7 @@ class ServerResource extends Resource
                                 ->numeric(),
                         ]),
                     Fieldset::make(trans('admin/server.docker_settings'))
+                        ->key('docker_settings', isInheritable: false)
                         ->columnSpanFull()
                         ->columns([
                             'default' => 1,
@@ -609,20 +616,18 @@ class ServerResource extends Resource
                         ->schema([
                             Select::make('select_image')
                                 ->label(trans('admin/server.image_name'))
+                                ->required()
                                 ->live()
-                                ->afterStateUpdated(fn (Set $set, $state) => $set('image', $state))
-                                ->options(function ($state, Get $get, Set $set) {
-                                    $egg = Egg::query()->find($get('egg_id'));
-                                    $images = $egg->docker_images ?? [];
-
-                                    $currentImage = $get('image');
-                                    if (!$currentImage && $images) {
-                                        $defaultImage = collect($images)->first();
-                                        $set('image', $defaultImage);
-                                        $set('select_image', $defaultImage);
+                                ->formatStateUsing(fn (Server $server) => in_array($server->image, $server->egg->docker_images ?? []) ? $server->image : 'ghcr.io/custom-image')
+                                ->afterStateUpdated(function (Set $set, string $state) {
+                                    if ($state !== 'ghcr.io/custom-image') {
+                                        $set('image', $state);
                                     }
+                                })
+                                ->options(function (Get $get) {
+                                    $egg = Egg::query()->find($get('egg_id'));
 
-                                    return array_flip($images) + ['ghcr.io/custom-image' => 'Custom Image'];
+                                    return array_flip($egg->docker_images ?? []) + ['ghcr.io/custom-image' => 'Custom Image'];
                                 })
                                 ->selectablePlaceholder(false)
                                 ->columnSpan([
@@ -634,6 +639,7 @@ class ServerResource extends Resource
 
                             TextInput::make('image')
                                 ->label(trans('admin/server.image'))
+                                ->live()
                                 ->required()
                                 ->afterStateUpdated(function ($state, Get $get, Set $set) {
                                     $egg = Egg::query()->find($get('egg_id'));
@@ -680,8 +686,9 @@ class ServerResource extends Resource
                             'md' => 3,
                             'lg' => 4,
                         ])
-                        ->relationship('egg', 'name')
-                        ->label(trans('admin/server.name'))
+                        // Always disabled (the egg is changed through the hint action), so only the current egg is needed
+                        ->relationship('egg', 'name', fn (Builder $query, ?Server $record) => $query->whereKey($record?->egg_id))
+                        ->label(trans('admin/server.egg'))
                         ->searchable()
                         ->preload()
                         ->required()
@@ -803,8 +810,8 @@ class ServerResource extends Resource
             Tab::make('mounts')
                 ->label(trans('admin/server.mounts'))
                 ->icon(TablerIcon::LayersLinked)
-                ->schema(fn (Get $get) => [
-                    ServerResource::getMountCheckboxList($get),
+                ->schema(fn (Get $get, Server $server) => [
+                    ServerResource::getMountCheckboxList($get, $server),
                 ]),
             Tab::make('actions')
                 ->label(trans('admin/server.actions'))
@@ -812,6 +819,7 @@ class ServerResource extends Resource
                 ->hidden(fn (string $operation) => $operation === 'view')
                 ->schema([
                     Fieldset::make(trans('admin/server.actions'))
+                        ->key('server_actions', isInheritable: false)
                         ->columnSpanFull()
                         ->columns([
                             'default' => 1,
@@ -879,6 +887,9 @@ class ServerResource extends Resource
                                             ->label(trans('admin/server.suspend'))
                                             ->color('warning')
                                             ->hidden(fn (Server $server) => $server->isSuspended())
+                                            ->requiresConfirmation()
+                                            ->modalDescription(trans('admin/server.notifications.server_suspend_help'))
+                                            ->modalSubmitActionLabel(trans('admin/server.suspend'))
                                             ->action(function (SuspensionService $suspensionService, Server $server) {
                                                 try {
                                                     $suspensionService->handle($server, SuspendAction::Suspend);
@@ -900,6 +911,9 @@ class ServerResource extends Resource
                                             ->label(trans('admin/server.unsuspend'))
                                             ->color('success')
                                             ->hidden(fn (Server $server) => !$server->isSuspended())
+                                            ->requiresConfirmation()
+                                            ->modalDescription(trans('admin/server.notifications.server_unsuspend_help'))
+                                            ->modalSubmitActionLabel(trans('admin/server.unsuspend'))
                                             ->action(function (SuspensionService $suspensionService, Server $server) {
                                                 try {
                                                     $suspensionService->handle($server, SuspendAction::Unsuspend);
@@ -1033,7 +1047,7 @@ class ServerResource extends Resource
                 ->disabled(fn (Get $get, Server $server) => !$get('node_id') || !$server->allocation_id)
                 ->required(fn (Server $server) => $server->allocation_id)
                 ->prefixIcon(TablerIcon::Network)
-                ->options(fn (Get $get) => Allocation::where('node_id', $get('node_id'))->whereNull('server_id')->get()->mapWithKeys(fn (Allocation $allocation) => [$allocation->id => $allocation->address]))
+                ->options(fn (Get $get) => Allocation::where('node_id', $get('node_id'))->whereIn('node_id', user()?->accessibleNodes()->pluck('id'))->whereNull('server_id')->get()->mapWithKeys(fn (Allocation $allocation) => [$allocation->id => $allocation->address]))
                 ->searchable(['ip', 'port', 'ip_alias'])
                 ->placeholder(trans('admin/server.select_allocation')),
             Select::make('allocation_additional')
@@ -1044,7 +1058,7 @@ class ServerResource extends Resource
                 ->maxItems(fn (Select $select, Server $server) => $select->isDisabled() ? null : $server->allocations->count() - 1)
                 ->prefixIcon(TablerIcon::Network)
                 ->required(fn (Server $server) => $server->allocations->count() > 1)
-                ->options(fn (Get $get) => Allocation::where('node_id', $get('node_id'))->whereNull('server_id')->when($get('allocation_id'), fn ($query) => $query->whereNot('id', $get('allocation_id')))->get()->mapWithKeys(fn (Allocation $allocation) => [$allocation->id => $allocation->address]))
+                ->options(fn (Get $get) => Allocation::where('node_id', $get('node_id'))->whereIn('node_id', user()?->accessibleNodes()->pluck('id'))->whereNull('server_id')->when($get('allocation_id'), fn ($query) => $query->whereNot('id', $get('allocation_id')))->get()->mapWithKeys(fn (Allocation $allocation) => [$allocation->id => $allocation->address]))
                 ->searchable(['ip', 'port', 'ip_alias'])
                 ->placeholder(trans('admin/server.select_additional')),
             Grid::make()

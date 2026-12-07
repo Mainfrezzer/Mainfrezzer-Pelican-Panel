@@ -4,6 +4,7 @@ namespace App\Tests\Integration\Api\Client\Server\Allocation;
 
 use App\Enums\SubuserPermission;
 use App\Models\Allocation;
+use App\Models\Role;
 use App\Models\Server;
 use App\Tests\Integration\Api\Client\ClientApiIntegrationTestCase;
 use Illuminate\Http\Response;
@@ -26,7 +27,6 @@ class DeleteAllocationTest extends ClientApiIntegrationTestCase
         $allocation = Allocation::factory()->create([
             'server_id' => $server->id,
             'node_id' => $server->node_id,
-            'is_locked' => true,
             'notes' => 'hodor',
             'show_port' => false,
         ]);
@@ -40,6 +40,43 @@ class DeleteAllocationTest extends ClientApiIntegrationTestCase
             'notes' => null,
             'show_port' => true,
         ]);
+    }
+
+    /**
+     * Test that a locked allocation can't be deleted by the owner or a subuser of the server.
+     */
+    #[DataProvider('permissionDataProvider')]
+    public function test_locked_allocation_cannot_be_deleted_from_server(array $permission): void
+    {
+        /** @var Server $server */
+        [$user, $server] = $this->generateTestAccount($permission);
+        $server->update(['allocation_limit' => 2]);
+
+        $allocation = Allocation::factory()->forServer($server)->create(['is_locked' => true]);
+
+        $this->actingAs($user)->deleteJson($this->link($allocation))
+            ->assertStatus(Response::HTTP_BAD_REQUEST)
+            ->assertJsonPath('errors.0.code', 'DisplayException')
+            ->assertJsonPath('errors.0.detail', 'You cannot delete a locked allocation.');
+
+        $this->assertDatabaseHas('allocations', ['id' => $allocation->id, 'server_id' => $server->id, 'is_locked' => true]);
+    }
+
+    /**
+     * Test that a locked allocation can be deleted by an admin who can update the node, and that the lock is reset.
+     */
+    public function test_locked_allocation_can_be_deleted_by_admin(): void
+    {
+        /** @var Server $server */
+        [$user, $server] = $this->generateTestAccount();
+        $server->update(['allocation_limit' => 2]);
+        $user->syncRoles(Role::getRootAdmin());
+
+        $allocation = Allocation::factory()->forServer($server)->create(['is_locked' => true]);
+
+        $this->actingAs($user)->deleteJson($this->link($allocation))->assertStatus(Response::HTTP_NO_CONTENT);
+
+        $this->assertDatabaseHas('allocations', ['id' => $allocation->id, 'server_id' => null, 'is_locked' => false]);
     }
 
     /**
@@ -101,20 +138,29 @@ class DeleteAllocationTest extends ClientApiIntegrationTestCase
         $this->assertDatabaseHas('allocations', ['id' => $allocation->id, 'server_id' => $server->id]);
     }
 
-    public function test_allocation_cannot_be_deleted_if_server_limit_is_not_defined(): void
+    /**
+     * Test that an allocation can be deleted when the server has no allocation limit, matching the
+     * Network page of the server panel.
+     */
+    #[DataProvider('emptyAllocationLimitDataProvider')]
+    public function test_allocation_can_be_deleted_if_server_limit_is_not_defined(?int $limit): void
     {
         [$user, $server] = $this->generateTestAccount();
+        $server->update(['allocation_limit' => $limit]);
 
         /** @var Allocation $allocation */
         $allocation = Allocation::factory()->forServer($server)->create(['notes' => 'Test notes']);
 
-        $this->actingAs($user)->deleteJson($this->link($allocation))
-            ->assertStatus(400)
-            ->assertJsonPath('errors.0.detail', 'You cannot delete allocations for this server: no allocation limit is set.');
+        $this->actingAs($user)->deleteJson($this->link($allocation))->assertNoContent();
 
         $allocation->refresh();
-        $this->assertNotNull($allocation->notes);
-        $this->assertEquals($server->id, $allocation->server_id);
+        $this->assertNull($allocation->notes);
+        $this->assertNull($allocation->server_id);
+    }
+
+    public static function emptyAllocationLimitDataProvider(): array
+    {
+        return ['limit 0' => [0], 'no limit' => [null]];
     }
 
     /**

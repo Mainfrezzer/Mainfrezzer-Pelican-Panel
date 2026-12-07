@@ -2,8 +2,14 @@
 
 return [
 
+    // Public demo instance: read-only accounts, no API access or keys, no settings page.
+    // Never enable this on a real panel.
+    'demo' => env('PANEL_DEMO', false),
+
     'auth' => [
         '2fa_required' => env('APP_2FA_REQUIRED', 0),
+        // Signed-in devices that haven't been used for this many days are signed out. 0 (the default) disables it.
+        'session_inactivity_days' => env('APP_SESSION_INACTIVITY_DAYS', 0),
         '2fa' => [
             'bytes' => 32,
             'window' => env('APP_2FA_WINDOW', 4),
@@ -103,7 +109,7 @@ return [
         'max_import_size' => env('PANEL_PLUGIN_MAX_IMPORT_SIZE', 1024 * 1024 * 100),
         // Optional Pelican Hub key for this panel. Only sent to hub_url over https,
         // so the Hub can serve beta builds this panel was explicitly enrolled in.
-        'hub_url' => env('PANEL_PLUGIN_HUB_URL', 'https://hub.pelican.dev'),
+        'hub_url' => env('PANEL_PLUGIN_HUB_URL', 'https://pelican.dev'),
         'hub_api_key' => env('PANEL_PLUGIN_HUB_API_KEY'),
     ],
 

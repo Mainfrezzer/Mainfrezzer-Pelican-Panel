@@ -261,6 +261,7 @@ class UserResource extends Resource
                             'lg' => 1,
                         ]),
                     Section::make(trans('profile.tabs.customization'))
+                        ->key('customization', isInheritable: false)
                         ->collapsible()
                         ->columnSpanFull()
                         ->columns(2)
@@ -313,6 +314,7 @@ class UserResource extends Resource
                                 }),
                         ]),
                     Section::make(trans('profile.tabs.oauth'))
+                        ->key('oauth', isInheritable: false)
                         ->visible(fn (?User $user) => $user)
                         ->collapsible()
                         ->columnSpanFull()
@@ -392,6 +394,7 @@ class UserResource extends Resource
                 ->icon(TablerIcon::Key)
                 ->schema([
                     Section::make(trans('profile.api_keys'))
+                        ->key('api_keys_section', isInheritable: false)
                         ->columnSpan(2)
                         ->schema([
                             Repeater::make('api_keys')
@@ -431,14 +434,16 @@ class UserResource extends Resource
                                         ->hiddenLabel()
                                         ->state(fn (ApiKey $key) => $key->memo),
                                 ])
-                                ->visible(fn (User $user) => $user->apiKeys()->exists()),
+                                ->visible(fn (?User $user) => $user?->apiKeys()->exists() ?? false),
 
                             TextEntry::make('no_api_keys')
                                 ->state(trans('profile.no_api_keys'))
                                 ->hiddenLabel()
                                 ->visible(fn (Get $get) => blank($get('api_keys'))),
                         ]),
-                    Section::make(trans('profile.ssh_keys'))->columnSpan(2)
+                    Section::make(trans('profile.ssh_keys'))
+                        ->key('ssh_keys_section', isInheritable: false)
+                        ->columnSpan(2)
                         ->schema([
                             Repeater::make('ssh_keys')
                                 ->hiddenLabel()
@@ -475,7 +480,7 @@ class UserResource extends Resource
                                         ->hiddenLabel()
                                         ->state(fn (UserSSHKey $key) => "SHA256:{$key->fingerprint}"),
                                 ])
-                                ->visible(fn (User $user) => $user->sshKeys()->exists()),
+                                ->visible(fn (?User $user) => $user?->sshKeys()->exists() ?? false),
 
                             TextEntry::make('no_ssh_keys')
                                 ->state(trans('profile.no_ssh_keys'))

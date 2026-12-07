@@ -2,12 +2,15 @@
 
 use App\Facades\Activity;
 use App\Filament\Pages\Auth\EditProfile;
+use App\Models\ActivityLog;
 use App\Models\ApiKey;
 use App\Models\Role;
 use App\Models\User;
 use App\Models\UserSSHKey;
+use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\ToggleButtons;
+use Illuminate\Support\Facades\Hash;
 
 use function Pest\Livewire\livewire;
 
@@ -34,6 +37,28 @@ it('renders the activity tab when the user has activity logs', function () {
     livewire(EditProfile::class)
         ->assertSuccessful();
 });
+
+it('hides admin activity on a server from the activity tab when the option is enabled', function (bool $hide) {
+    config()->set('activity.hide_admin_activity', $hide);
+
+    /** @var User $user */
+    $user = User::factory()->create();
+    $server = createServerModel();
+    /** @var User $admin */
+    $admin = User::factory()->create(['username' => 'hidden-staff']);
+    $admin->syncRoles(Role::getRootAdmin());
+
+    Activity::event('server:subuser.create')->actor($server->user)->subject($server, $user)->log();
+    Activity::event('server:subuser.update')->actor($admin)->subject($server, $user)->log();
+
+    $this->actingAs($user);
+
+    $page = livewire(EditProfile::class)
+        ->assertSuccessful()
+        ->assertSee($server->user->username);
+
+    $hide ? $page->assertDontSee('hidden-staff') : $page->assertSee('hidden-staff');
+})->with([true, false]);
 
 it('cannot delete another user\'s api key by tampering with the repeater state', function () {
     /** @var User $user */
@@ -162,4 +187,189 @@ it('fills the button style toggle with one of its options and requires every tog
 
     expect($toggles)->not->toBeEmpty()
         ->and($toggles->reject->isRequired()->map->getName()->values()->all())->toBe([]);
+});
+
+it('creates an api key from the profile page', function () {
+    /** @var User $user */
+    $user = User::factory()->create();
+    $this->actingAs($user);
+
+    livewire(EditProfile::class)
+        ->set('data.description', 'profile key')
+        ->set('data.allowed_ips', ['127.0.0.1', '10.0.0.0/8'])
+        ->callAction(TestAction::make('exclude_create_api_key')->schemaComponent())
+        ->assertHasNoErrors();
+
+    $key = $user->apiKeys()->sole();
+    expect($key->memo)->toBe('profile key')
+        ->and($key->allowed_ips)->toBe(['127.0.0.1', '10.0.0.0/8']);
+});
+
+it('applies the account api key limit on the profile page', function () {
+    /** @var User $user */
+    $user = User::factory()->create();
+    ApiKey::factory()->times(config('panel.api.key_limit'))->create(['user_id' => $user->id, 'key_type' => ApiKey::TYPE_ACCOUNT]);
+    $this->actingAs($user);
+
+    livewire(EditProfile::class)
+        ->set('data.description', 'one too many')
+        ->callAction(TestAction::make('exclude_create_api_key')->schemaComponent())
+        ->assertNotified(trans('profile.could_not_create_api_key'));
+
+    expect($user->apiKeys()->count())->toBe(config('panel.api.key_limit'));
+});
+
+it('rejects invalid allowed ips on the profile page', function (array $ips, string $error) {
+    /** @var User $user */
+    $user = User::factory()->create();
+    $this->actingAs($user);
+
+    livewire(EditProfile::class)
+        ->set('data.description', 'bad ips')
+        ->set('data.allowed_ips', $ips)
+        ->callAction(TestAction::make('exclude_create_api_key')->schemaComponent())
+        ->assertHasErrors([$error]);
+
+    expect($user->apiKeys()->count())->toBe(0);
+})->with([
+    'not an ip' => [['127.0.0.1', 'not-an-ip'], 'data.allowed_ips.1'],
+    'bad prefix' => [['10.0.0.0/99'], 'data.allowed_ips.0'],
+    'blank' => [[' '], 'data.allowed_ips.0'],
+    'too many' => [array_map(fn ($i) => "127.0.0.$i", range(0, 50)), 'data.allowed_ips'],
+]);
+
+it('requires the current password to change the username, email or password', function (array $changes) {
+    /** @var User $user */
+    $user = User::factory()->create(['password' => bcrypt('secret-password')]);
+
+    $this->actingAs($user);
+
+    livewire(EditProfile::class)
+        ->fillForm($changes)
+        ->call('save')
+        ->assertHasFormErrors(['currentPassword' => 'required']);
+
+    livewire(EditProfile::class)
+        ->fillForm([...$changes, 'currentPassword' => 'wrong'])
+        ->call('save')
+        ->assertHasFormErrors(['currentPassword']);
+
+    expect($user->refresh()->only(array_keys($changes)))->not->toMatchArray($changes)
+        ->and(Hash::check('secret-password', $user->password))->toBeTrue();
+})->with([
+    'username' => [['username' => 'new_username']],
+    'email' => [['email' => 'new@example.com']],
+    'password' => [['password' => 'new-password', 'passwordConfirmation' => 'new-password']],
+]);
+
+it('tells OAuth users how to set a password when the current password is required', function (array $oauth, bool $hintShown) {
+    /** @var User $user */
+    $user = User::factory()->create(['oauth' => $oauth]);
+
+    $this->actingAs($user);
+
+    $page = livewire(EditProfile::class)
+        ->fillForm(['email' => 'new@example.com'])
+        ->call('save')
+        ->assertHasFormErrors(['currentPassword' => 'The current password field is required.']);
+
+    $hintShown
+        ? $page->assertSee(trans('profile.current_password_oauth_help'))
+        : $page->assertDontSee(trans('profile.current_password_oauth_help'));
+})->with([
+    'oauth user' => [['github' => '12345'], true],
+    'password user' => [[], false],
+]);
+
+it('changes the username, email and password with the current password', function () {
+    /** @var User $user */
+    $user = User::factory()->create(['password' => bcrypt('secret-password')]);
+
+    $this->actingAs($user);
+
+    livewire(EditProfile::class)
+        ->fillForm([
+            'username' => 'new_username',
+            'email' => 'new@example.com',
+            'password' => 'new-password',
+            'passwordConfirmation' => 'new-password',
+            'currentPassword' => 'secret-password',
+        ])
+        ->call('save')
+        ->assertHasNoFormErrors()
+        ->assertSet('data.currentPassword', null);
+
+    $user->refresh();
+
+    expect($user->username)->toBe('new_username')
+        ->and($user->email)->toBe('new@example.com')
+        ->and(Hash::check('new-password', $user->password))->toBeTrue();
+});
+
+it('saves other profile settings without the current password', function () {
+    /** @var User $user */
+    $user = User::factory()->create(['password' => bcrypt('secret-password')]);
+
+    $this->actingAs($user);
+
+    livewire(EditProfile::class)
+        ->fillForm(['timezone' => 'Europe/Berlin'])
+        ->call('save')
+        ->assertHasNoFormErrors();
+
+    expect($user->refresh()->timezone)->toBe('Europe/Berlin');
+});
+
+it('does not ask externally managed users for a password', function () {
+    /** @var User $user */
+    $user = User::factory()->create(['is_managed_externally' => true]);
+
+    $this->actingAs($user);
+
+    livewire(EditProfile::class)
+        ->fillForm(['email' => 'new@example.com', 'timezone' => 'Europe/Berlin'])
+        ->call('save')
+        ->assertHasNoFormErrors();
+
+    expect($user->refresh()->timezone)->toBe('Europe/Berlin')
+        ->and($user->email)->not->toBe('new@example.com');
+});
+
+it('logs username, email and password changes like the client api', function (array $changes, string $event, array $properties) {
+    /** @var User $user */
+    $user = User::factory()->create(['username' => 'old_username', 'email' => 'old@example.com', 'password' => bcrypt('secret-password')]);
+
+    $this->actingAs($user);
+
+    livewire(EditProfile::class)
+        ->fillForm([...$changes, 'currentPassword' => 'secret-password'])
+        ->call('save')
+        ->assertHasNoFormErrors();
+
+    $logs = ActivityLog::query()->where('event', 'like', 'user:account.%')->get();
+
+    expect($logs)->toHaveCount(1)
+        ->and($logs[0]->event)->toBe($event)
+        ->and($logs[0]->actor->is($user))->toBeTrue()
+        ->and($logs[0]->subjects()->where('subject_type', $user->getMorphClass())->where('subject_id', $user->id)->exists())->toBeTrue()
+        ->and($logs[0]->properties->all())->toBe($properties)
+        ->and(json_encode($logs[0]->properties))->not->toContain('new-password');
+})->with([
+    'username' => [['username' => 'new_username'], 'user:account.username-changed', ['old' => 'old_username', 'new' => 'new_username']],
+    'email' => [['email' => 'new@example.com'], 'user:account.email-changed', ['old' => 'old@example.com', 'new' => 'new@example.com']],
+    'password' => [['password' => 'new-password', 'passwordConfirmation' => 'new-password'], 'user:account.password-changed', []],
+]);
+
+it('does not log account changes when only other settings are saved', function () {
+    /** @var User $user */
+    $user = User::factory()->create();
+
+    $this->actingAs($user);
+
+    livewire(EditProfile::class)
+        ->fillForm(['timezone' => 'Europe/Berlin'])
+        ->call('save')
+        ->assertHasNoFormErrors();
+
+    expect(ActivityLog::query()->where('event', 'like', 'user:account.%')->exists())->toBeFalse();
 });
